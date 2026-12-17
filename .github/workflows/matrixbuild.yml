@@ -3,41 +3,117 @@ name: Matrix Build
 on:
   workflow_dispatch:
     inputs:
-      bakasu_branch:
-        description: "BakaSU branch (empty = main; example: sync-up)"
+      # --- KernelSU branches & SUSFS ---
+      BakaSU_Branch:
+        description: "BakaSU branch override (empty = main; example: sync-up)"
         required: false
         type: string
         default: ""
-      kernelsu_next_branch:
-        description: "KernelSU-Next branch (empty = dev-susfs)"
+      KernelSU_Next_Branch:
+        description: "KernelSU-Next branch override (empty = dev-susfs)"
         required: false
         type: string
         default: ""
-      susfs_dev:
-        description: "Use SUSFS android14-6.1 dev branch (off = stable)"
+      Use_SUSFS_Dev:
+        description: "Use SUSFS android14-6.1-dev branch (off = stable)"
         required: false
         type: boolean
         default: false
-      nomount:
-        description: "Enable NoMount Built-in Support"
+
+      # --- Containers & base features ---
+      Enable_NoMount:
+        description: "NoMount built-in: integrate driver via upstream setup.sh and set CONFIG_NOMOUNT=y"
         required: false
         type: boolean
         default: false
-      droidspaces:
-        description: "Droidspaces Container Support"
+      NoMount_Ref:
+        description: "NoMount branch, tag or commit for setup.sh (empty = latest release tag)"
+        required: false
+        type: string
+        default: ""
+      Droidspaces_Support:
+        description: "Container support mode (YAAP-17 skips Droidspaces patches)"
         required: true
         type: choice
         options:
           - "none"
           - "standard"
           - "extended"
-      docker:
-        description: "⚠️ DANGER: Docker support (namespaces/cgroup v2/USER_NS/overlay/btrfs). May bootloop some devices! No bridge/nftables/IPVS/CFS_BANDWIDTH (confirmed bootloop on sm8650)."
+      Enable_Docker:
+        description: "⚠️ DANGER: Docker support; may bootloop some devices (no bridge/nftables/IPVS/CFS_BANDWIDTH; see patch/docker.config)"
         required: true
         type: boolean
         default: false
-      release_version:
-        description: "Release version (leave empty to use date)"
+
+      # --- WildKernels feature patches ---
+      Enable_BBRv3:
+        description: "BBRv3 congestion control (GKI 6.1 backport from WildKernels)"
+        required: false
+        type: boolean
+        default: false
+      Enable_TTL:
+        description: "TTL target support (IPv4 TTL / IPv6 HL)"
+        required: false
+        type: boolean
+        default: false
+      Enable_SDP900mA:
+        description: "Allow 900 mA on USB SDP ports on OPLUS devices"
+        required: false
+        type: boolean
+        default: false
+      Enable_UnicodeFix:
+        description: "Unicode normalization bypass fix for kernel 6.1+"
+        required: false
+        type: boolean
+        default: false
+
+      # --- Kernel tuning patches ---
+      Enable_F2FS_Tweaks:
+        description: "f2fs: 6 ms congestion timeout, 20 min fsync blocks, 50 ms GC sleep + VFS cache pressure"
+        required: false
+        type: boolean
+        default: false
+      Enable_Net_Tweaks:
+        description: "TCP: raise default socket queue from 256 to 1024 packets"
+        required: false
+        type: boolean
+        default: false
+      Enable_Sched_Tweaks:
+        description: "Scheduler: idle scan-order fix and disable CACHE_HOT_BUDDY"
+        required: false
+        type: boolean
+        default: false
+      Enable_Lib_Tweaks:
+        description: "arm64/lib: int_sqrt, clear_page alignment, memcmp and memcpy optimizations"
+        required: false
+        type: boolean
+        default: false
+      Enable_Power_Tweaks:
+        description: "Power: alarmtimer wakeup margin, s2idle wake, PCI PME polling"
+        required: false
+        type: boolean
+        default: false
+      Enable_LogSpam_Fix:
+        description: "Reduce healthd/logd/dashd and IRQ affinity log spam"
+        required: false
+        type: boolean
+        default: false
+
+      # --- Compiler optimizations ---
+      Enable_ThinLTO:
+        description: "Clang ThinLTO (slower build, uses more RAM/disk)"
+        required: false
+        type: boolean
+        default: false
+      Enable_MLGO:
+        description: "MLGO register-allocation advisor if supported by toolchain"
+        required: false
+        type: boolean
+        default: false
+
+      # --- Output / release ---
+      Release_Version:
+        description: "Release version suffix (empty = date, e.g. 20261216)"
         required: false
         type: string
         default: ""
@@ -102,7 +178,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Apply Droidspaces patches
-        if: inputs.droidspaces != 'none' && matrix.rom_source != 'YAAP-17'
+        if: inputs.Droidspaces_Support != 'none' && matrix.rom_source != 'YAAP-17'
         run: |
           cd sm8650
           
@@ -126,7 +202,7 @@ jobs:
           patch --batch --forward -p1 -F 3 < ../patch/ntsync_compat_android14-6.1.patch || true
 
       - name: Apply Droidspaces Extended patches
-        if: inputs.droidspaces == 'extended' && matrix.rom_source != 'YAAP-17'
+        if: inputs.Droidspaces_Support == 'extended' && matrix.rom_source != 'YAAP-17'
         run: |
           cd sm8650
           
@@ -138,14 +214,14 @@ jobs:
           patch --batch --forward -p1 -F 3 < ../patch/evdi_drm.patch || true
 
       - name: Apply Docker support
-        if: inputs.docker
+        if: inputs.Enable_Docker
         run: |
           cd sm8650
 
           echo ">>> 正在启用 Docker 容器支持（能力清单与 DANGER 说明见 patch/docker.config 头）..."
           cat ../patch/docker.config >> arch/arm64/configs/gki_defconfig
           # fix_cgroup.patch 仅在同时启用 Droidspaces 时套用（纯 Docker 不碰源码）
-          if [[ "${{ inputs.droidspaces }}" != "none" && "${{ matrix.rom_source }}" != "YAAP-17" ]]; then
+          if [[ "${{ inputs.Droidspaces_Support }}" != "none" && "${{ matrix.rom_source }}" != "YAAP-17" ]]; then
             patch -p1 -F 3 < ../patch/fix_cgroup.patch || true
           fi
 
@@ -171,27 +247,158 @@ jobs:
               r"(?P=indent)#endif[ \t]*(?:\r?\n|$)"
           )
 
-          text = declaration.sub(
+          text, declaration_count = declaration.subn(
               lambda match: f"{match.group('body')}static const char *key_pass;\n",
               text,
               count=1,
           )
-          text = assignment.sub(
+          text, assignment_count = assignment.subn(
               lambda match: f'{match.group("body")}key_pass = getenv("KBUILD_SIGN_PIN");\n',
               text,
               count=1,
           )
 
-          path.write_text(text)
+          if declaration_count or assignment_count:
+              path.write_text(text)
+              print("Fixed extract-cert.c key_pass guards")
+          else:
+              print("extract-cert.c key_pass layout is already compatible")
           PY
+
+      - name: Apply WildKernels feature patches (BBRv3 / TTL / SDP / Unicode)
+        if: inputs.Enable_BBRv3 || inputs.Enable_TTL || inputs.Enable_SDP900mA || inputs.Enable_UnicodeFix
+        run: |
+          cd sm8650
+
+          apply_patch() {
+            local p="$1" name
+            name=$(basename "$p")
+            if patch -p1 -F3 --forward --dry-run < "$p" >/dev/null 2>&1; then
+              patch -p1 -F3 --forward --no-backup-if-mismatch < "$p"
+              echo "Applied $name"
+            elif patch -p1 -F3 -R --dry-run < "$p" >/dev/null 2>&1; then
+              echo "$name is already present"
+            else
+              echo "$name does not apply to this kernel source; refusing to build." >&2
+              exit 1
+            fi
+          }
+
+          FEATURES=""
+          if [[ "${{ inputs.Enable_BBRv3 }}" == "true" ]]; then
+            apply_patch ../patch/bbrv3_android14-6.1.patch
+            printf '%s\n' 'CONFIG_TCP_CONG_ADVANCED=y' 'CONFIG_TCP_CONG_BBR3=y' >> arch/arm64/configs/gki_defconfig
+            FEATURES="${FEATURES} BBRv3"
+          fi
+          if [[ "${{ inputs.Enable_TTL }}" == "true" ]]; then
+            printf '%s\n' 'CONFIG_IP_NF_TARGET_TTL=y' 'CONFIG_IP6_NF_TARGET_HL=y' 'CONFIG_IP6_NF_MATCH_HL=y' >> arch/arm64/configs/gki_defconfig
+            FEATURES="${FEATURES} TTL"
+          fi
+          if [[ "${{ inputs.Enable_SDP900mA }}" == "true" ]]; then
+            apply_patch ../patch/oplus_sdp_900ma.patch
+            echo 'CONFIG_OPLUS_SDP_900MA=y' >> arch/arm64/configs/gki_defconfig
+            FEATURES="${FEATURES} SDP900MA"
+          fi
+          if [[ "${{ inputs.Enable_UnicodeFix }}" == "true" ]]; then
+            apply_patch ../patch/unicode_bypass_fix_6.1+.patch
+            FEATURES="${FEATURES} UnicodeFix"
+          fi
+          if [[ -n "$FEATURES" ]]; then
+            echo "### WildKernels features:$FEATURES" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Integrate NoMount (automatic setup.sh)
+        if: inputs.Enable_NoMount
+        env:
+          NOMOUNT_REF: ${{ inputs.NoMount_Ref }}
+        run: |
+          set -euo pipefail
+          cd sm8650
+          curl -fsSL https://raw.githubusercontent.com/maxsteeel/nomount/refs/heads/dev/kernel/setup.sh \
+            -o "${RUNNER_TEMP}/nomount-setup.sh"
+          if [[ -n "$NOMOUNT_REF" ]]; then
+            bash "${RUNNER_TEMP}/nomount-setup.sh" "$NOMOUNT_REF"
+          else
+            bash "${RUNNER_TEMP}/nomount-setup.sh"
+          fi
+
+          # Verify the upstream script actually wired NoMount into the kernel.
+          test -L fs/nomount
+          grep -qF 'source "fs/nomount/Kconfig"' fs/Kconfig
+          grep -qF '$(CONFIG_NOMOUNT) += nomount/' fs/Makefile
+          echo 'CONFIG_NOMOUNT=y' >> arch/arm64/configs/gki_defconfig
+
+          echo "### NoMount" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- Integrated via upstream setup.sh (ref: ${NOMOUNT_REF:-latest tag}, CONFIG_NOMOUNT=y)" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Apply kernel tuning patches
+        if: inputs.Enable_F2FS_Tweaks || inputs.Enable_Net_Tweaks || inputs.Enable_Sched_Tweaks || inputs.Enable_Lib_Tweaks || inputs.Enable_Power_Tweaks || inputs.Enable_LogSpam_Fix
+        run: |
+          cd sm8650
+
+          apply_tweak() {
+            local p="$1" name
+            name=$(basename "$p")
+            if patch -p1 -F3 -R --dry-run < "$p" >/dev/null 2>&1; then
+              echo "$name is already present"
+            elif patch -p1 -F3 --forward --dry-run < "$p" >/dev/null 2>&1; then
+              patch -p1 -F3 --forward --no-backup-if-mismatch < "$p"
+              echo "Applied $name"
+            else
+              echo "$name does not apply to this kernel source; refusing to build." >&2
+              exit 1
+            fi
+          }
+
+          TUNING=""
+          if [[ "${{ inputs.Enable_F2FS_Tweaks }}" == "true" ]]; then
+            apply_tweak ../patch/tweaks/f2fs_reduce_congestion.patch
+            apply_tweak ../patch/tweaks/f2fs_enlarge_min_fsync_blocks.patch
+            apply_tweak ../patch/tweaks/reduce_gc_thread_sleep_time.patch
+            apply_tweak ../patch/tweaks/reduce_cache_pressure.patch
+            TUNING="${TUNING} f2fs"
+          fi
+          if [[ "${{ inputs.Enable_Net_Tweaks }}" == "true" ]]; then
+            apply_tweak ../patch/tweaks/increase_sk_mem_packets.patch
+            TUNING="${TUNING} net"
+          fi
+          if [[ "${{ inputs.Enable_Sched_Tweaks }}" == "true" ]]; then
+            apply_tweak ../patch/tweaks/adjust_cpu_scan_order.patch
+            apply_tweak ../patch/tweaks/disable_cache_hot_buddy.patch
+            TUNING="${TUNING} sched"
+          fi
+          if [[ "${{ inputs.Enable_Lib_Tweaks }}" == "true" ]]; then
+            apply_tweak ../patch/tweaks/int_sqrt.patch
+            apply_tweak ../patch/tweaks/clear_page_16bytes_align.patch
+            apply_tweak ../patch/tweaks/optimise_memcmp.patch
+            apply_tweak ../patch/tweaks/mem_opt_prefetch.patch
+            TUNING="${TUNING} lib"
+          fi
+          if [[ "${{ inputs.Enable_Power_Tweaks }}" == "true" ]]; then
+            if grep -q 'pm_wakeup_event(dev, ktime_to_ms(min)' kernel/time/alarmtimer.c; then
+              echo "minimise_wakeup_time.patch is already present"
+            else
+              apply_tweak ../patch/tweaks/minimise_wakeup_time.patch
+            fi
+            apply_tweak ../patch/tweaks/avoid_extra_s2idle_wake_attempts.patch
+            apply_tweak ../patch/tweaks/reduce_pci_pme_wakeups.patch
+            TUNING="${TUNING} power"
+          fi
+          if [[ "${{ inputs.Enable_LogSpam_Fix }}" == "true" ]]; then
+            apply_tweak ../patch/tweaks/silence_system_logspam.patch
+            apply_tweak ../patch/tweaks/silence_irq_cpu_logspam.patch
+            TUNING="${TUNING} logspam"
+          fi
+          if [[ -n "$TUNING" ]]; then
+            echo "### Kernel tweaks:$TUNING" >> "${GITHUB_STEP_SUMMARY}"
+          fi
 
       - name: Compile Kernel
         env:
           KSU_TYPE: ${{ matrix.ksu_type }}
-          BAKASU_BRANCH: ${{ inputs.bakasu_branch }}
-          KERNELSU_NEXT_BRANCH: ${{ inputs.kernelsu_next_branch }}
-          SUSFS_DEV: ${{ inputs.susfs_dev }}
-          NOMOUNT: ${{ inputs.nomount }}
+          BAKASU_BRANCH: ${{ inputs.BakaSU_Branch }}
+          KERNELSU_NEXT_BRANCH: ${{ inputs.KernelSU_Next_Branch }}
+          SUSFS_DEV: ${{ inputs.Use_SUSFS_Dev }}
         run: |
           if [[ "${{ matrix.rom_source }}" == "YAAP-17" || "${{ matrix.rom_source }}" == "Crdroid-17" ]]; then
             CLANG_VERSION="clang-r596125"
@@ -206,6 +413,19 @@ jobs:
           export LLVM_IAS=1
           export CC=clang CXX=clang++ HOSTCC=clang HOSTCXX=clang++ LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
           echo "Using ${CLANG_VERSION}: $(clang --version | head -n 1)"
+
+          if [[ "${{ inputs.Enable_MLGO }}" == "true" ]]; then
+            MLGO_PROBE="${RUNNER_TEMP}/mlgo-probe.c"
+            printf 'int g(int a){return a+1;} int f(int a){return g(a)*2;}\n' > "${MLGO_PROBE}"
+            if clang --target=aarch64-linux-gnu -O2 -mllvm -regalloc-enable-advisor=release -x c "${MLGO_PROBE}" -c -o "${MLGO_PROBE%.c}.o" >/dev/null 2>&1; then
+              export KCFLAGS="${KCFLAGS:-} -mllvm -regalloc-enable-advisor=release"
+              echo "MLGO regalloc advisor enabled"
+            else
+              echo "MLGO was requested but this toolchain does not support the regalloc advisor." >&2
+              exit 1
+            fi
+            rm -f "${MLGO_PROBE}" "${MLGO_PROBE%.c}.o"
+          fi
 
           cd sm8650
 
@@ -226,10 +446,6 @@ jobs:
           echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >> arch/arm64/configs/gki_defconfig
           echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> arch/arm64/configs/gki_defconfig
           echo "CONFIG_KSU_SUSFS_SUS_MAP=y" >> arch/arm64/configs/gki_defconfig
-
-          if [[ "$NOMOUNT" == "true" ]]; then
-            echo "CONFIG_NOMOUNT=y" >> arch/arm64/configs/gki_defconfig
-          fi
 
           touch ./.scmversion
           sed -i "s|CONFIG_MODULE_SIG_PROTECT=y|CONFIG_MODULE_SIG_PROTECT=n|" arch/arm64/configs/gki_defconfig
@@ -273,12 +489,29 @@ jobs:
             echo "CONFIG_IP6_NF_NAT=y" >> arch/arm64/configs/gki_defconfig
             echo "CONFIG_IP6_NF_TARGET_MASQUERADE=y" >> arch/arm64/configs/gki_defconfig
 
-          git apply ../patch/ipv6fix.patch || true
+            if git apply --check ../patch/ipv6fix.patch >/dev/null 2>&1; then
+              echo "Applying IPv6_NAT Fix..."
+              git apply ../patch/ipv6fix.patch
+            elif git apply --reverse --check ../patch/ipv6fix.patch >/dev/null 2>&1; then
+              echo "IPv6_NAT Fix is already present."
+            else
+              echo "IPv6_NAT Fix is not compatible with this kernel source; keeping the source config_data implementation."
+            fi
           CUSTOM_NAME="-FloranKernel-OSS"
           echo "CONFIG_LOCALVERSION=\"${CUSTOM_NAME}\"" >> arch/arm64/configs/gki_defconfig
           echo "Kernel name set to: ${CUSTOM_NAME}"
 
           make O=out gki_defconfig vendor/pineapple_GKI.config vendor/oplus/pineapple_GKI.config
+          if [[ "${{ inputs.Enable_ThinLTO }}" == "true" ]]; then
+            ./scripts/config --file out/.config \
+              -e LTO_CLANG -d LTO_CLANG_NONE -d LTO_CLANG_FULL -e LTO_CLANG_THIN
+            make O=out olddefconfig
+            if ! grep -q '^CONFIG_LTO_CLANG_THIN=y' out/.config; then
+              echo "ThinLTO was requested but the kernel config rejected it." >&2
+              exit 1
+            fi
+            echo "ThinLTO enabled"
+          fi
           make -j$(nproc) O=out Image
 
       - name: Make AnyKernel3
@@ -290,16 +523,31 @@ jobs:
           fi
           
           if [[ "${{ matrix.rom_source }}" != "YAAP-17" ]]; then
-            if [[ "${{ inputs.droidspaces }}" == "standard" ]]; then
+            if [[ "${{ inputs.Droidspaces_Support }}" == "standard" ]]; then
               ZIP_PREFIX="${ZIP_PREFIX}-dss"
-            elif [[ "${{ inputs.droidspaces }}" == "extended" ]]; then
+            elif [[ "${{ inputs.Droidspaces_Support }}" == "extended" ]]; then
               ZIP_PREFIX="${ZIP_PREFIX}-dss-ext"
             fi
           fi
 
-          if [[ "${{ inputs.docker }}" == "true" ]]; then
+          if [[ "${{ inputs.Enable_Docker }}" == "true" ]]; then
             ZIP_PREFIX="${ZIP_PREFIX}-docker"
           fi
+
+          # WildKernels feature tags
+          if [[ "${{ inputs.Enable_BBRv3 }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-bbr3"; fi
+          if [[ "${{ inputs.Enable_TTL }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-ttl"; fi
+          if [[ "${{ inputs.Enable_SDP900mA }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-sdp900"; fi
+          if [[ "${{ inputs.Enable_UnicodeFix }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-unifix"; fi
+          if [[ "${{ inputs.Enable_NoMount }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-nomount"; fi
+          if [[ "${{ inputs.Enable_F2FS_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-f2fs"; fi
+          if [[ "${{ inputs.Enable_Net_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-net"; fi
+          if [[ "${{ inputs.Enable_Sched_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-sched"; fi
+          if [[ "${{ inputs.Enable_Lib_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-libopt"; fi
+          if [[ "${{ inputs.Enable_Power_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-power"; fi
+          if [[ "${{ inputs.Enable_LogSpam_Fix }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-quiet"; fi
+          if [[ "${{ inputs.Enable_ThinLTO }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-lto"; fi
+          if [[ "${{ inputs.Enable_MLGO }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-mlgo"; fi
           
           ZIP_NAME="${{ matrix.rom_source }}-${ZIP_PREFIX}-Floran-$(date -u +"%m%d")"
           git clone --depth=1 https://github.com/AkiHaza/AnyKernel3.git
@@ -343,7 +591,7 @@ jobs:
 
       - name: Set release env
         env:
-          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_VERSION: ${{ inputs.Release_Version }}
         run: |
           TIME_FORM="$(date -u +'%Y-%m-%d %H:%M:%S') UTC"
           echo "TIME_FORM=$TIME_FORM" >> "$GITHUB_ENV"
@@ -365,11 +613,14 @@ jobs:
             
             | Field | Value |
             |---|---|
-            |    ROM 支持   | YAAP-17, Crdroid-17, LineageOS |
+            | ROM support | YAAP-17, Crdroid-17, LineageOS |
             | Clang | Android 17: [clang-r596125](https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r596125/linux-x86-refs_heads_android17-release-clang-r596125.tar.gz); Android 16: [clang-r563880c](https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r563880c/linux-x86-refs_heads_android16-qpr2-release-clang-r563880c.tar.gz) |
-            | KernelSU 方案 |      KernelSU-Next, BakaSU       |
-            | NoMount (defconfig) | ${{ inputs.nomount }} |
-            |   Build时间   |       ${{ env.TIME_FORM }}        |
+            | KernelSU | KernelSU-Next, BakaSU |
+            | WildKernels features | BBRv3: ${{ inputs.Enable_BBRv3 }} / TTL: ${{ inputs.Enable_TTL }} / SDP 900mA: ${{ inputs.Enable_SDP900mA }} / Unicode fix: ${{ inputs.Enable_UnicodeFix }} |
+            | NoMount | ${{ inputs.Enable_NoMount && 'Built-in via setup.sh (CONFIG_NOMOUNT=y)' || 'Off' }} |
+            | Kernel tweaks | f2fs: ${{ inputs.Enable_F2FS_Tweaks }} / net: ${{ inputs.Enable_Net_Tweaks }} / sched: ${{ inputs.Enable_Sched_Tweaks }} / lib: ${{ inputs.Enable_Lib_Tweaks }} / power: ${{ inputs.Enable_Power_Tweaks }} / logspam: ${{ inputs.Enable_LogSpam_Fix }} |
+            | LTO / MLGO | ThinLTO: ${{ inputs.Enable_ThinLTO }} / MLGO regalloc: ${{ inputs.Enable_MLGO }} |
+            | Built at | ${{ env.TIME_FORM }} |
 
             **Manager downloads:**
             - KernelSU-Next: [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next)
@@ -377,6 +628,7 @@ jobs:
           draft: false
           prerelease: false
           token: ${{ secrets.GITHUB_TOKEN }}
+          fail_on_unmatched_files: true
           files: release_zips/*.zip
 
   notify:
@@ -398,9 +650,9 @@ jobs:
           BUILD_RESULT: ${{ needs.build.result }}
           RELEASE_RESULT: ${{ needs.release.result }}
           RELEASE_URL: ${{ needs.release.outputs.release_url }}
-          DROIDSPACES: ${{ inputs.droidspaces }}
-          DOCKER: ${{ inputs.docker }}
-          NOMOUNT: ${{ inputs.nomount }}
+          DROIDSPACES: ${{ inputs.Droidspaces_Support }}
+          DOCKER: ${{ inputs.Enable_Docker }}
+          NOMOUNT: ${{ inputs.Enable_NoMount }}
         with:
           script: |
             const env = process.env;
