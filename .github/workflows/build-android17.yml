@@ -3,8 +3,9 @@ name: Build Android17 Kernel
 on:
   workflow_dispatch:
     inputs:
-      rom_source:
-        description: "Android 17 Kernel Source Code"
+      # --- Source & root ---
+      ROM_Source:
+        description: "ROM kernel source repository (Android 17)"
         required: true
         type: choice
         options:
@@ -14,8 +15,8 @@ on:
           - Crdroid
           - AOSPA
 
-      ksu_type:
-        description: "KernelSU Version"
+      KernelSU_Variant:
+        description: "KernelSU / SUSFS variant"
         required: true
         type: choice
         options:
@@ -27,26 +28,45 @@ on:
           - BakaSU-susfs
           - None
 
-      ksu_branch:
-        description: "KernelSU branch (empty = default; BakaSU example: sync-up)"
+      KernelSU_Branch:
+        description: "KernelSU branch override (empty = default; BakaSU example: sync-up)"
         required: false
         type: string
         default: ""
 
-      susfs_dev:
-        description: "Use SUSFS android14-6.1 dev branch (off = stable)"
+      Use_SUSFS_Dev:
+        description: "Use SUSFS android14-6.1-dev branch (off = stable)"
         required: false
         type: boolean
         default: false
 
-      nomount:
-        description: "Enable NoMount Built-in Support"
+      # --- Containers & base features ---
+      Enable_NoMount:
+        description: "NoMount built-in: integrate driver via upstream setup.sh and set CONFIG_NOMOUNT=y"
         required: false
         type: boolean
         default: false
 
-      droidspaces:
-        description: "Droidspaces Container Support"
+      NoMount_Ref:
+        description: "NoMount branch, tag or commit for setup.sh (empty = latest release tag)"
+        required: false
+        type: string
+        default: ""
+
+      Enable_IPSet_IPv6NAT:
+        description: "IPSet + IPv6 NAT netfilter support"
+        required: true
+        type: boolean
+        default: true
+
+      Enable_BBR_ECN:
+        description: "BBR, ECN and FQ packet scheduling"
+        required: true
+        type: boolean
+        default: true
+
+      Droidspaces_Support:
+        description: "Container support mode (YAAP skips Droidspaces patches)"
         required: true
         type: choice
         options:
@@ -54,32 +74,96 @@ on:
           - "standard"
           - "extended"
 
-      netfilter:
-        description: "Enable IPSET & IPv6_NAT"
-        required: true
-        type: boolean
-        default: true
-
-      ccm:
-        description: "Enable BBR & ECN"
-        required: true
-        type: boolean
-        default: true
-
-      docker:
-        description: "⚠️ DANGER: Docker support (namespaces/cgroup v2/USER_NS/overlay/btrfs). May bootloop some devices! No bridge/nftables/IPVS/CFS_BANDWIDTH (confirmed bootloop on sm8650)."
+      Enable_Docker:
+        description: "⚠️ DANGER: Docker config fragment; may bootloop some devices (see patch/docker.config)"
         required: true
         type: boolean
         default: false
 
-      kernel_name:
-        description: "Custom Kernel Name"
+      # --- WildKernels feature patches ---
+      Enable_BBRv3:
+        description: "BBRv3 congestion control (GKI 6.1 backport from WildKernels)"
+        required: false
+        type: boolean
+        default: false
+
+      Enable_TTL:
+        description: "TTL target support (IPv4 TTL / IPv6 HL)"
+        required: false
+        type: boolean
+        default: false
+
+      Enable_SDP900mA:
+        description: "Allow 900 mA on USB SDP ports on OPLUS devices"
+        required: false
+        type: boolean
+        default: false
+
+      Enable_UnicodeFix:
+        description: "Unicode normalization bypass fix for kernel 6.1+"
+        required: false
+        type: boolean
+        default: false
+
+      # --- Kernel tuning patches ---
+      Enable_F2FS_Tweaks:
+        description: "f2fs: 6 ms congestion timeout, 20 min fsync blocks, 50 ms GC sleep + VFS cache pressure"
+        required: false
+        type: boolean
+        default: false
+
+      Enable_Net_Tweaks:
+        description: "TCP: raise default socket queue from 256 to 1024 packets"
+        required: false
+        type: boolean
+        default: false
+
+      Enable_Sched_Tweaks:
+        description: "Scheduler: idle scan-order fix and disable CACHE_HOT_BUDDY"
+        required: false
+        type: boolean
+        default: false
+
+      Enable_Lib_Tweaks:
+        description: "arm64/lib: int_sqrt, clear_page alignment, memcmp and memcpy optimizations"
+        required: false
+        type: boolean
+        default: false
+
+      Enable_Power_Tweaks:
+        description: "Power: alarmtimer wakeup margin, s2idle wake, PCI PME polling"
+        required: false
+        type: boolean
+        default: false
+
+      Enable_LogSpam_Fix:
+        description: "Reduce healthd/logd/dashd and IRQ affinity log spam"
+        required: false
+        type: boolean
+        default: false
+
+      # --- Compiler optimizations ---
+      Enable_ThinLTO:
+        description: "Clang ThinLTO (slower build, uses more RAM/disk)"
+        required: false
+        type: boolean
+        default: false
+
+      Enable_MLGO:
+        description: "MLGO register-allocation advisor if supported by toolchain"
+        required: false
+        type: boolean
+        default: false
+
+      # --- Output ---
+      Kernel_Name:
+        description: "Custom kernel name suffix"
         required: false
         type: string
         default: ""
 
-      create_release:
-        description: "Create GitHub Release"
+      Create_Release:
+        description: "Create a GitHub Release after a successful build"
         required: true
         type: boolean
         default: true
@@ -94,15 +178,28 @@ jobs:
     uses: ./.github/workflows/_build-kernel.yml
     with:
       android_version: 17
-      rom_source: ${{ inputs.rom_source }}
-      ksu_type: ${{ inputs.ksu_type }}
-      ksu_branch: ${{ inputs.ksu_branch }}
-      susfs_dev: ${{ inputs.susfs_dev }}
-      nomount: ${{ inputs.nomount }}
-      netfilter: ${{ inputs.netfilter }}
-      ccm: ${{ inputs.ccm }}
-      droidspaces: ${{ inputs.rom_source != 'YAAP' && inputs.droidspaces || 'none' }}
-      docker: ${{ inputs.docker }}
-      kernel_name: ${{ inputs.kernel_name }}
-      create_release: ${{ inputs.create_release }}
+      rom_source: ${{ inputs.ROM_Source }}
+      ksu_type: ${{ inputs.KernelSU_Variant }}
+      ksu_branch: ${{ inputs.KernelSU_Branch }}
+      susfs_dev: ${{ inputs.Use_SUSFS_Dev }}
+      nomount: ${{ inputs.Enable_NoMount }}
+      nomount_ref: ${{ inputs.NoMount_Ref }}
+      netfilter: ${{ inputs.Enable_IPSet_IPv6NAT }}
+      ccm: ${{ inputs.Enable_BBR_ECN }}
+      droidspaces: ${{ inputs.ROM_Source != 'YAAP' && inputs.Droidspaces_Support || 'none' }}
+      docker: ${{ inputs.Enable_Docker }}
+      enable_bbr3: ${{ inputs.Enable_BBRv3 }}
+      enable_ttl: ${{ inputs.Enable_TTL }}
+      enable_sdp900ma: ${{ inputs.Enable_SDP900mA }}
+      enable_unicode_fix: ${{ inputs.Enable_UnicodeFix }}
+      enable_f2fs_tweaks: ${{ inputs.Enable_F2FS_Tweaks }}
+      enable_net_tweaks: ${{ inputs.Enable_Net_Tweaks }}
+      enable_sched_tweaks: ${{ inputs.Enable_Sched_Tweaks }}
+      enable_lib_tweaks: ${{ inputs.Enable_Lib_Tweaks }}
+      enable_power_tweaks: ${{ inputs.Enable_Power_Tweaks }}
+      enable_logspam_fix: ${{ inputs.Enable_LogSpam_Fix }}
+      enable_lto: ${{ inputs.Enable_ThinLTO }}
+      enable_mlgo: ${{ inputs.Enable_MLGO }}
+      kernel_name: ${{ inputs.Kernel_Name }}
+      create_release: ${{ inputs.Create_Release }}
     secrets: inherit
