@@ -45,56 +45,9 @@ on:
         type: boolean
         default: false
 
-      # --- WildKernels feature patches ---
-      Enable_BBRv3:
-        description: "BBRv3 congestion control (GKI 6.1 backport from WildKernels)"
-        required: false
-        type: boolean
-        default: false
-      Enable_TTL:
-        description: "TTL target support (IPv4 TTL / IPv6 HL)"
-        required: false
-        type: boolean
-        default: false
-      Enable_SDP900mA:
-        description: "Allow 900 mA on USB SDP ports on OPLUS devices"
-        required: false
-        type: boolean
-        default: false
-      Enable_UnicodeFix:
-        description: "Unicode normalization bypass fix for kernel 6.1+"
-        required: false
-        type: boolean
-        default: false
-
-      # --- Kernel tuning patches ---
-      Enable_F2FS_Tweaks:
-        description: "f2fs: 6 ms congestion timeout, 20 min fsync blocks, 50 ms GC sleep + VFS cache pressure"
-        required: false
-        type: boolean
-        default: false
-      Enable_Net_Tweaks:
-        description: "TCP: raise default socket queue from 256 to 1024 packets"
-        required: false
-        type: boolean
-        default: false
-      Enable_Sched_Tweaks:
-        description: "Scheduler: idle scan-order fix and disable CACHE_HOT_BUDDY"
-        required: false
-        type: boolean
-        default: false
-      Enable_Lib_Tweaks:
-        description: "arm64/lib: int_sqrt, clear_page alignment, memcmp and memcpy optimizations"
-        required: false
-        type: boolean
-        default: false
-      Enable_Power_Tweaks:
-        description: "Power: alarmtimer wakeup margin, s2idle wake, PCI PME polling"
-        required: false
-        type: boolean
-        default: false
-      Enable_LogSpam_Fix:
-        description: "Reduce healthd/logd/dashd and IRQ affinity log spam"
+      # --- Custom kernel patches ---
+      Enable_Custom_Patches:
+        description: "Enable all custom kernel patches (BBRv3, TTL, SDP 900mA, Unicode fix, EROFS margin, BBG, network extras and kernel tuning)"
         required: false
         type: boolean
         default: false
@@ -265,8 +218,8 @@ jobs:
               print("extract-cert.c key_pass layout is already compatible")
           PY
 
-      - name: Apply WildKernels feature patches (BBRv3 / TTL / SDP / Unicode)
-        if: inputs.Enable_BBRv3 || inputs.Enable_TTL || inputs.Enable_SDP900mA || inputs.Enable_UnicodeFix
+      - name: Apply custom feature patches (BBRv3 / TTL / SDP / Unicode)
+        if: inputs.Enable_Custom_Patches
         run: |
           cd sm8650
 
@@ -284,28 +237,118 @@ jobs:
             fi
           }
 
-          FEATURES=""
-          if [[ "${{ inputs.Enable_BBRv3 }}" == "true" ]]; then
-            apply_patch ../patch/bbrv3_android14-6.1.patch
-            printf '%s\n' 'CONFIG_TCP_CONG_ADVANCED=y' 'CONFIG_TCP_CONG_BBR3=y' >> arch/arm64/configs/gki_defconfig
-            FEATURES="${FEATURES} BBRv3"
+          # BBRv3 (6.1.192+ LTS trees add tcp_min_rcvbuf before /* obsolete */,
+          # which breaks the patch context; temporarily move that line aside).
+          BBR_PATCH="../patch/bbrv3_android14-6.1.patch"
+          SYSCTL_NET_IPV4="net/ipv4/sysctl_net_ipv4.c"
+          MINRCV_LINE=""
+          MINRCV_REMOVED=false
+          restore_minrcv() {
+            if [[ "$MINRCV_REMOVED" == "true" ]] && ! grep -qF "$MINRCV_LINE" "$SYSCTL_NET_IPV4"; then
+              sed -i "0,/^\/\* obsolete \*\/$/s||${MINRCV_LINE}\n\n/* obsolete */|" "$SYSCTL_NET_IPV4"
+              grep -qF "$MINRCV_LINE" "$SYSCTL_NET_IPV4" || {
+                echo "Failed to restore tcp_min_rcvbuf in $SYSCTL_NET_IPV4" >&2
+                exit 1
+              }
+            fi
+          }
+          if ! patch -p1 -F3 --forward --dry-run < "$BBR_PATCH" >/dev/null 2>&1 \
+            && grep -A1 '^static int tcp_min_rcvbuf = [0-9]*;$' "$SYSCTL_NET_IPV4" 2>/dev/null | sed -n 2p | grep -q '^$'; then
+            MINRCV_LINE=$(grep -m1 '^static int tcp_min_rcvbuf = [0-9]*;$' "$SYSCTL_NET_IPV4")
+            sed -i '/^static int tcp_min_rcvbuf = [0-9]*;$/{N;d}' "$SYSCTL_NET_IPV4"
+            MINRCV_REMOVED=true
+            echo "Temporarily moved tcp_min_rcvbuf aside to match the BBRv3 patch context"
           fi
-          if [[ "${{ inputs.Enable_TTL }}" == "true" ]]; then
-            printf '%s\n' 'CONFIG_IP_NF_TARGET_TTL=y' 'CONFIG_IP6_NF_TARGET_HL=y' 'CONFIG_IP6_NF_MATCH_HL=y' >> arch/arm64/configs/gki_defconfig
-            FEATURES="${FEATURES} TTL"
+          if patch -p1 -F3 --forward --dry-run < "$BBR_PATCH" >/dev/null 2>&1; then
+            patch -p1 -F3 --forward --no-backup-if-mismatch < "$BBR_PATCH"
+            restore_minrcv
+            echo "Applied bbrv3_android14-6.1.patch"
+          elif patch -p1 -F3 -R --dry-run < "$BBR_PATCH" >/dev/null 2>&1; then
+            restore_minrcv
+            echo "bbrv3_android14-6.1.patch is already present"
+          else
+            restore_minrcv
+            echo "bbrv3_android14-6.1.patch does not apply to this kernel source; refusing to build." >&2
+            exit 1
           fi
-          if [[ "${{ inputs.Enable_SDP900mA }}" == "true" ]]; then
-            apply_patch ../patch/oplus_sdp_900ma.patch
-            echo 'CONFIG_OPLUS_SDP_900MA=y' >> arch/arm64/configs/gki_defconfig
-            FEATURES="${FEATURES} SDP900MA"
-          fi
-          if [[ "${{ inputs.Enable_UnicodeFix }}" == "true" ]]; then
-            apply_patch ../patch/unicode_bypass_fix_6.1+.patch
-            FEATURES="${FEATURES} UnicodeFix"
-          fi
-          if [[ -n "$FEATURES" ]]; then
-            echo "### WildKernels features:$FEATURES" >> "${GITHUB_STEP_SUMMARY}"
-          fi
+          printf '%s\n' \
+            'CONFIG_TCP_CONG_ADVANCED=y' \
+            'CONFIG_TCP_CONG_BBR3=y' \
+            'CONFIG_DEFAULT_BBR3=y' \
+            'CONFIG_DEFAULT_TCP_CONG="bbr3"' >> arch/arm64/configs/gki_defconfig
+
+          printf '%s\n' \
+            'CONFIG_IP_NF_TARGET_TTL=y' \
+            'CONFIG_IP6_NF_TARGET_HL=y' \
+            'CONFIG_IP6_NF_MATCH_HL=y' >> arch/arm64/configs/gki_defconfig
+
+          apply_patch ../patch/oplus_sdp_900ma.patch
+          echo 'CONFIG_OPLUS_SDP_900MA=y' >> arch/arm64/configs/gki_defconfig
+
+          apply_patch ../patch/unicode_bypass_fix_6.1+.patch
+
+          echo "### Custom feature patches" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- BBRv3 (default bbr3), TTL, SDP 900mA, Unicode fix" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Apply EROFS LZ4 in-place margin floor
+        if: inputs.Enable_Custom_Patches
+        run: |
+          cd sm8650
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path("fs/erofs/decompressor.c")
+          if not path.is_file():
+              sys.exit("EROFS margin fix: fs/erofs/decompressor.c not found")
+          text = path.read_text()
+          old = "omargin < LZ4_DECOMPRESS_INPLACE_MARGIN(rq->inputsize)"
+          new = "omargin < max_t(unsigned int, LZ4_DECOMPRESS_INPLACE_MARGIN(rq->inputsize), (rq->inputsize >> 8) + 65)"
+          if text.count(new) == 1:
+              print("EROFS LZ4 in-place margin floor is already present")
+          elif text.count(old) == 1:
+              path.write_text(text.replace(old, new))
+              print("Applied EROFS LZ4 in-place margin floor")
+          else:
+              sys.exit("EROFS margin fix: expected decompressor.c hunk not found uniquely")
+          PY
+          echo "### EROFS margin fix" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- LZ4 in-place decompression margin floor set to max(original, (inputsize >> 8) + 65)" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Apply network enhancement extras
+        if: inputs.Enable_Custom_Patches
+        run: |
+          cd sm8650
+          cat >> arch/arm64/configs/gki_defconfig <<'EOF'
+          CONFIG_NET_SCH_CAKE=y
+          CONFIG_NET_ACT_CONNMARK=y
+          CONFIG_NETWORK_FILESYSTEMS=y
+          CONFIG_KEYS=y
+          CONFIG_CIFS=y
+          CONFIG_CIFS_XATTR=y
+          CONFIG_CIFS_POSIX=y
+          EOF
+          echo "### Network enhancement extras" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- CAKE qdisc, connmark action, CIFS (CIFS_XATTR / CIFS_POSIX)" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Apply BBG / Baseband Guard
+        if: inputs.Enable_Custom_Patches
+        run: |
+          set -euo pipefail
+          cd sm8650
+          curl -fsSL https://github.com/vc-teahouse/Baseband-guard/raw/main/setup.sh \
+            -o "${RUNNER_TEMP}/bbg-setup.sh"
+          bash "${RUNNER_TEMP}/bbg-setup.sh"
+
+          test -f security/baseband-guard/Kconfig
+          grep -qF 'baseband-guard/' security/Makefile
+          grep -qF 'security/baseband-guard/Kconfig' security/Kconfig
+          echo 'CONFIG_BBG=y' >> arch/arm64/configs/gki_defconfig
+          sed -i '/^config LSM$/,/^source /{ /^[[:space:]]*default /{ /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
+          grep -q 'selinux,baseband_guard' security/Kconfig
+
+          echo "### Baseband Guard" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- BBG integrated (CONFIG_BBG=y, baseband_guard added to CONFIG_LSM)" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Integrate NoMount (automatic setup.sh)
         if: inputs.Enable_NoMount
@@ -332,7 +375,7 @@ jobs:
           echo "- Integrated via upstream setup.sh (ref: ${NOMOUNT_REF:-latest tag}, CONFIG_NOMOUNT=y)" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Apply kernel tuning patches
-        if: inputs.Enable_F2FS_Tweaks || inputs.Enable_Net_Tweaks || inputs.Enable_Sched_Tweaks || inputs.Enable_Lib_Tweaks || inputs.Enable_Power_Tweaks || inputs.Enable_LogSpam_Fix
+        if: inputs.Enable_Custom_Patches
         run: |
           cd sm8650
 
@@ -350,48 +393,35 @@ jobs:
             fi
           }
 
-          TUNING=""
-          if [[ "${{ inputs.Enable_F2FS_Tweaks }}" == "true" ]]; then
-            apply_tweak ../patch/tweaks/f2fs_reduce_congestion.patch
-            apply_tweak ../patch/tweaks/f2fs_enlarge_min_fsync_blocks.patch
-            apply_tweak ../patch/tweaks/reduce_gc_thread_sleep_time.patch
-            apply_tweak ../patch/tweaks/reduce_cache_pressure.patch
-            TUNING="${TUNING} f2fs"
+          # f2fs
+          apply_tweak ../patch/tweaks/f2fs_reduce_congestion.patch
+          apply_tweak ../patch/tweaks/f2fs_enlarge_min_fsync_blocks.patch
+          apply_tweak ../patch/tweaks/reduce_gc_thread_sleep_time.patch
+          apply_tweak ../patch/tweaks/reduce_cache_pressure.patch
+          # net
+          apply_tweak ../patch/tweaks/increase_sk_mem_packets.patch
+          # sched
+          apply_tweak ../patch/tweaks/adjust_cpu_scan_order.patch
+          apply_tweak ../patch/tweaks/disable_cache_hot_buddy.patch
+          # lib
+          apply_tweak ../patch/tweaks/int_sqrt.patch
+          apply_tweak ../patch/tweaks/clear_page_16bytes_align.patch
+          apply_tweak ../patch/tweaks/optimise_memcmp.patch
+          apply_tweak ../patch/tweaks/mem_opt_prefetch.patch
+          # power
+          if grep -q 'pm_wakeup_event(dev, ktime_to_ms(min)' kernel/time/alarmtimer.c; then
+            echo "minimise_wakeup_time.patch is already present"
+          else
+            apply_tweak ../patch/tweaks/minimise_wakeup_time.patch
           fi
-          if [[ "${{ inputs.Enable_Net_Tweaks }}" == "true" ]]; then
-            apply_tweak ../patch/tweaks/increase_sk_mem_packets.patch
-            TUNING="${TUNING} net"
-          fi
-          if [[ "${{ inputs.Enable_Sched_Tweaks }}" == "true" ]]; then
-            apply_tweak ../patch/tweaks/adjust_cpu_scan_order.patch
-            apply_tweak ../patch/tweaks/disable_cache_hot_buddy.patch
-            TUNING="${TUNING} sched"
-          fi
-          if [[ "${{ inputs.Enable_Lib_Tweaks }}" == "true" ]]; then
-            apply_tweak ../patch/tweaks/int_sqrt.patch
-            apply_tweak ../patch/tweaks/clear_page_16bytes_align.patch
-            apply_tweak ../patch/tweaks/optimise_memcmp.patch
-            apply_tweak ../patch/tweaks/mem_opt_prefetch.patch
-            TUNING="${TUNING} lib"
-          fi
-          if [[ "${{ inputs.Enable_Power_Tweaks }}" == "true" ]]; then
-            if grep -q 'pm_wakeup_event(dev, ktime_to_ms(min)' kernel/time/alarmtimer.c; then
-              echo "minimise_wakeup_time.patch is already present"
-            else
-              apply_tweak ../patch/tweaks/minimise_wakeup_time.patch
-            fi
-            apply_tweak ../patch/tweaks/avoid_extra_s2idle_wake_attempts.patch
-            apply_tweak ../patch/tweaks/reduce_pci_pme_wakeups.patch
-            TUNING="${TUNING} power"
-          fi
-          if [[ "${{ inputs.Enable_LogSpam_Fix }}" == "true" ]]; then
-            apply_tweak ../patch/tweaks/silence_system_logspam.patch
-            apply_tweak ../patch/tweaks/silence_irq_cpu_logspam.patch
-            TUNING="${TUNING} logspam"
-          fi
-          if [[ -n "$TUNING" ]]; then
-            echo "### Kernel tweaks:$TUNING" >> "${GITHUB_STEP_SUMMARY}"
-          fi
+          apply_tweak ../patch/tweaks/avoid_extra_s2idle_wake_attempts.patch
+          apply_tweak ../patch/tweaks/reduce_pci_pme_wakeups.patch
+          # logspam
+          apply_tweak ../patch/tweaks/silence_system_logspam.patch
+          apply_tweak ../patch/tweaks/silence_irq_cpu_logspam.patch
+
+          echo "### Kernel tweaks" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- f2fs, net, sched, lib, power, logspam" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Integrate KernelSU and SUSFS
         uses: ./.github/actions/kernel-integrations
@@ -519,18 +549,9 @@ jobs:
             ZIP_PREFIX="${ZIP_PREFIX}-docker"
           fi
 
-          # WildKernels feature tags
-          if [[ "${{ inputs.Enable_BBRv3 }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-bbr3"; fi
-          if [[ "${{ inputs.Enable_TTL }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-ttl"; fi
-          if [[ "${{ inputs.Enable_SDP900mA }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-sdp900"; fi
-          if [[ "${{ inputs.Enable_UnicodeFix }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-unifix"; fi
+          # Custom kernel patch set
+          if [[ "${{ inputs.Enable_Custom_Patches }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-custom"; fi
           if [[ "${{ inputs.Enable_NoMount }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-nomount"; fi
-          if [[ "${{ inputs.Enable_F2FS_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-f2fs"; fi
-          if [[ "${{ inputs.Enable_Net_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-net"; fi
-          if [[ "${{ inputs.Enable_Sched_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-sched"; fi
-          if [[ "${{ inputs.Enable_Lib_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-libopt"; fi
-          if [[ "${{ inputs.Enable_Power_Tweaks }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-power"; fi
-          if [[ "${{ inputs.Enable_LogSpam_Fix }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-quiet"; fi
           if [[ "${{ inputs.Enable_ThinLTO }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-lto"; fi
           if [[ "${{ inputs.Enable_MLGO }}" == "true" ]]; then ZIP_PREFIX="${ZIP_PREFIX}-mlgo"; fi
           
@@ -601,9 +622,8 @@ jobs:
             | ROM support | YAAP-17, Crdroid-17, LineageOS |
             | Clang | Android 17: [clang-r596125](https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r596125/linux-x86-refs_heads_android17-release-clang-r596125.tar.gz); Android 16: [clang-r563880c](https://github.com/AkiHaza/Floran-Kernel/releases/download/toolchain-r563880c/linux-x86-refs_heads_android16-qpr2-release-clang-r563880c.tar.gz) |
             | KernelSU | KernelSU-Next, BakaSU |
-            | WildKernels features | BBRv3: ${{ inputs.Enable_BBRv3 }} / TTL: ${{ inputs.Enable_TTL }} / SDP 900mA: ${{ inputs.Enable_SDP900mA }} / Unicode fix: ${{ inputs.Enable_UnicodeFix }} |
+            | Custom patches | ${{ inputs.Enable_Custom_Patches && 'Enabled (BBRv3, TTL, SDP 900mA, Unicode fix, EROFS margin, BBG, network extras, kernel tuning)' || 'Off' }} |
             | NoMount | ${{ inputs.Enable_NoMount && 'Built-in via setup.sh (CONFIG_NOMOUNT=y)' || 'Off' }} |
-            | Kernel tweaks | f2fs: ${{ inputs.Enable_F2FS_Tweaks }} / net: ${{ inputs.Enable_Net_Tweaks }} / sched: ${{ inputs.Enable_Sched_Tweaks }} / lib: ${{ inputs.Enable_Lib_Tweaks }} / power: ${{ inputs.Enable_Power_Tweaks }} / logspam: ${{ inputs.Enable_LogSpam_Fix }} |
             | LTO / MLGO | ThinLTO: ${{ inputs.Enable_ThinLTO }} / MLGO regalloc: ${{ inputs.Enable_MLGO }} |
             | Built at | ${{ env.TIME_FORM }} |
 
@@ -638,6 +658,7 @@ jobs:
           DROIDSPACES: ${{ inputs.Droidspaces_Support }}
           DOCKER: ${{ inputs.Enable_Docker }}
           NOMOUNT: ${{ inputs.Enable_NoMount }}
+          CUSTOM_PATCHES: ${{ inputs.Enable_Custom_Patches }}
         with:
           script: |
             const env = process.env;
@@ -707,6 +728,7 @@ jobs:
               `Droidspaces：${escapeHtml(env.DROIDSPACES)}${env.DROIDSPACES !== 'none' ? '（YAAP-17 除外）' : ''}`,
               `Docker：${env.DOCKER === 'true' ? '开启' : '关闭'}`,
               `NoMount：${env.NOMOUNT === 'true' ? '开启' : '关闭'}`,
+              `自定义补丁：${env.CUSTOM_PATCHES === 'true' ? '开启' : '关闭'}`,
               'IPSET &amp; IPv6_NAT',
               'BBR &amp; ECN',
               'O2 优化（YAAP-17 除外）'

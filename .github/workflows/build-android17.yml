@@ -80,64 +80,9 @@ on:
         type: boolean
         default: false
 
-      # --- WildKernels feature patches ---
-      Enable_BBRv3:
-        description: "BBRv3 congestion control (GKI 6.1 backport from WildKernels)"
-        required: false
-        type: boolean
-        default: false
-
-      Enable_TTL:
-        description: "TTL target support (IPv4 TTL / IPv6 HL)"
-        required: false
-        type: boolean
-        default: false
-
-      Enable_SDP900mA:
-        description: "Allow 900 mA on USB SDP ports on OPLUS devices"
-        required: false
-        type: boolean
-        default: false
-
-      Enable_UnicodeFix:
-        description: "Unicode normalization bypass fix for kernel 6.1+"
-        required: false
-        type: boolean
-        default: false
-
-      # --- Kernel tuning patches ---
-      Enable_F2FS_Tweaks:
-        description: "f2fs: 6 ms congestion timeout, 20 min fsync blocks, 50 ms GC sleep + VFS cache pressure"
-        required: false
-        type: boolean
-        default: false
-
-      Enable_Net_Tweaks:
-        description: "TCP: raise default socket queue from 256 to 1024 packets"
-        required: false
-        type: boolean
-        default: false
-
-      Enable_Sched_Tweaks:
-        description: "Scheduler: idle scan-order fix and disable CACHE_HOT_BUDDY"
-        required: false
-        type: boolean
-        default: false
-
-      Enable_Lib_Tweaks:
-        description: "arm64/lib: int_sqrt, clear_page alignment, memcmp and memcpy optimizations"
-        required: false
-        type: boolean
-        default: false
-
-      Enable_Power_Tweaks:
-        description: "Power: alarmtimer wakeup margin, s2idle wake, PCI PME polling"
-        required: false
-        type: boolean
-        default: false
-
-      Enable_LogSpam_Fix:
-        description: "Reduce healthd/logd/dashd and IRQ affinity log spam"
+      # --- Custom kernel patches ---
+      Enable_Custom_Patches:
+        description: "Enable all custom kernel patches (BBRv3, TTL, SDP 900mA, Unicode fix, EROFS margin, BBG, network extras and kernel tuning)"
         required: false
         type: boolean
         default: false
@@ -188,16 +133,7 @@ jobs:
       ccm: ${{ inputs.Enable_BBR_ECN }}
       droidspaces: ${{ inputs.ROM_Source != 'YAAP' && inputs.Droidspaces_Support || 'none' }}
       docker: ${{ inputs.Enable_Docker }}
-      enable_bbr3: ${{ inputs.Enable_BBRv3 }}
-      enable_ttl: ${{ inputs.Enable_TTL }}
-      enable_sdp900ma: ${{ inputs.Enable_SDP900mA }}
-      enable_unicode_fix: ${{ inputs.Enable_UnicodeFix }}
-      enable_f2fs_tweaks: ${{ inputs.Enable_F2FS_Tweaks }}
-      enable_net_tweaks: ${{ inputs.Enable_Net_Tweaks }}
-      enable_sched_tweaks: ${{ inputs.Enable_Sched_Tweaks }}
-      enable_lib_tweaks: ${{ inputs.Enable_Lib_Tweaks }}
-      enable_power_tweaks: ${{ inputs.Enable_Power_Tweaks }}
-      enable_logspam_fix: ${{ inputs.Enable_LogSpam_Fix }}
+      custom_patches: ${{ inputs.Enable_Custom_Patches }}
       enable_lto: ${{ inputs.Enable_ThinLTO }}
       enable_mlgo: ${{ inputs.Enable_MLGO }}
       kernel_name: ${{ inputs.Kernel_Name }}
